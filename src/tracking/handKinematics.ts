@@ -1,5 +1,10 @@
 import type { Category, HandLandmarkerResult, Landmark, NormalizedLandmark } from '@mediapipe/tasks-vision';
 import {
+  createPalmFrame,
+  FINGER_CHAINS,
+  FINGER_NAMES,
+  type FingerCurl,
+  type PalmFrame,
   LANDMARK,
   type DualHandControllers,
   type HandControllerData,
@@ -84,8 +89,114 @@ export function createRestingHandJoints(side: HandSide): Point3D[] {
   return joints;
 }
 
+function sub(a: Point3D, b: Point3D): Point3D {
+  return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+}
+
+function len(a: Point3D): number {
+  return Math.hypot(a.x, a.y, a.z);
+}
+
+function cross(a: Point3D, b: Point3D): Point3D {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+}
+
+function setNormalized(out: Point3D, v: Point3D): void {
+  const l = len(v) || 1;
+  out.x = v.x / l;
+  out.y = v.y / l;
+  out.z = v.z / l;
+}
+
+/**
+ * Palm orientation from wrist (0), index MCP (5) and pinky MCP (17).
+ * Axes are orthonormal; zAxis points out of the palm. `joints` must be in scene space
+ * (+X right, +Y up, +Z toward viewer) and `mirrorX` tells whether it is a mirrored (selfie) view.
+ */
+export function computePalmFrame(
+  joints: readonly Point3D[],
+  side: HandSide,
+  mirrorX: boolean,
+  out: PalmFrame,
+): void {
+  const wrist = joints[LANDMARK.WRIST];
+  const index = joints[LANDMARK.INDEX_MCP];
+  const pinky = joints[LANDMARK.PINKY_MCP];
+
+  out.origin.x = (wrist.x * 1.35 + index.x + pinky.x) / 3.35;
+  out.origin.y = (wrist.y * 1.35 + index.y + pinky.y) / 3.35;
+  out.origin.z = (wrist.z * 1.35 + index.z + pinky.z) / 3.35;
+
+  const mid = {
+    x: (index.x + pinky.x) * 0.5,
+    y: (index.y + pinky.y) * 0.5,
+    z: (index.z + pinky.z) * 0.5,
+  };
+  const up = sub(mid, wrist);
+  out.length = Math.max(len(up), 0.15);
+  setNormalized(out.yAxis, up);
+
+  // Palm facing the camera: pinky-index vector flips with handedness and mirroring
+  const across = (side === 'Right') === mirrorX ? sub(pinky, index) : sub(index, pinky);
+  out.width = Math.max(len(across), 0.14);
+
+  let normal = cross(across, out.yAxis);
+  if (len(normal) < 1e-5) normal = { x: 0, y: 0, z: 1 };
+  setNormalized(out.zAxis, normal);
+
+  // Re-orthogonalize x = y cross z
+  setNormalized(out.xAxis, cross(out.yAxis, out.zAxis));
+}
+
+function bendAngle(a: Point3D, b: Point3D, c: Point3D): number {
+  // Angle between direction a->b and b->c (0 = straight)
+  const u = sub(b, a);
+  const v = sub(c, b);
+  const d = len(u) * len(v);
+  if (d < 1e-6) return 0;
+  const cos = clamp((u.x * v.x + u.y * v.y + u.z * v.z) / d, -1, 1);
+  return Math.acos(cos);
+}
+
+/** Maximum plausible bend per finger joint, used to normalize curl to 0..1 */
+const MAX_BEND: Record<string, [number, number, number]> = {
+  thumb: [0.7, 1.0, 1.1],
+  index: [1.5, 1.75, 1.3],
+  middle: [1.5, 1.75, 1.3],
+  ring: [1.5, 1.75, 1.3],
+  pinky: [1.5, 1.75, 1.3],
+};
+
+/** Joint bend angles along each of the 5 finger chains. Writes into `out` (length 5). */
+export function computeFingerCurls(joints: readonly Point3D[], out: FingerCurl[]): void {
+  const wrist = joints[LANDMARK.WRIST];
+  for (let f = 0; f < FINGER_NAMES.length; f++) {
+    const name = FINGER_NAMES[f];
+    const [c0, c1, c2, c3] = FINGER_CHAINS[name];
+    const a0 = bendAngle(wrist, joints[c0], joints[c1]);
+    const a1 = bendAngle(joints[c0], joints[c1], joints[c2]);
+    const a2 = bendAngle(joints[c1], joints[c2], joints[c3]);
+    const max = MAX_BEND[name];
+    const target = out[f];
+    target.angles[0] = a0;
+    target.angles[1] = a1;
+    target.angles[2] = a2;
+    target.curl = clamp(
+      (a0 / max[0] + a1 / max[1] + a2 / max[2]) / 3,
+      0,
+      1,
+    );
+  }
+}
+
+function createFingerCurls(): FingerCurl[] {
+  return FINGER_NAMES.map(() => ({ angles: [0, 0, 0] as [number, number, number], curl: 0 }));
+}
+
 export function createInitialHandController(side: HandSide): HandControllerData {
   return {
+    palm: createPalmFrame(),
+    fingers: createFingerCurls(),
     side,
     isTracked: false,
     confidence: 0,
@@ -356,6 +467,8 @@ export class DualHandControllerProcessor {
         controller.isTracked = true;
         controller.confidence = match.score;
         controller.lastSeenMs = timestampMs;
+        computePalmFrame(controller.worldJoints, side, mirrorX, controller.palm);
+        computeFingerCurls(controller.worldJoints, controller.fingers);
         controller.pinchStrength = computePinchStrength(controller.worldJoints);
         controller.grabStrength = computeGrabStrength(controller.worldJoints);
       } else if (controller.isTracked && timestampMs - controller.lastSeenMs > TRACKING_HOLD_MS) {

@@ -2,16 +2,19 @@ import { RoundedBox } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { createRestingHandJoints } from '../tracking/handKinematics';
+import { computePalmFrame, createRestingHandJoints } from '../tracking/handKinematics';
 import {
   FINGERTIP_INDICES,
   HAND_BONE_SEGMENTS,
   JOINT_RADII,
   LANDMARK,
   type DualHandControllers,
+  createPalmFrame,
   type HandSide,
   type Point3D,
 } from '../types/handTracking';
+
+export type RigMode = 'debug' | 'articulated';
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
 const FORWARD_AXIS = new THREE.Vector3(0, 0, 1);
@@ -43,10 +46,12 @@ export interface Hand3DProps {
   side: HandSide;
   controllersRef: React.RefObject<DualHandControllers>;
   mirrorX: boolean;
+  rigMode: RigMode;
 }
 
-export function Hand3D({ side, controllersRef, mirrorX }: Hand3DProps) {
+export function Hand3D({ side, controllersRef, mirrorX, rigMode }: Hand3DProps) {
   const theme = HAND_THEMES[side];
+  const palmFrame = useMemo(() => createPalmFrame(), []);
 
   // Current interpolated 3D joint positions (pre-allocated, zero GC per frame)
   const restingJoints = useMemo<Point3D[]>(() => createRestingHandJoints(side), [side]);
@@ -164,6 +169,7 @@ export function Hand3D({ side, controllersRef, mirrorX }: Hand3DProps) {
       const jointMesh = jointMeshRefs.current[i];
       if (jointMesh) {
         jointMesh.position.copy(currentJoints[i]);
+        jointMesh.scale.setScalar(rigMode === 'debug' ? 0.5 : 1);
       }
     }
 
@@ -184,63 +190,32 @@ export function Hand3D({ side, controllersRef, mirrorX }: Hand3DProps) {
         scratch.dir.multiplyScalar(1 / len);
         boneMesh.position.copy(scratch.mid);
         boneMesh.quaternion.setFromUnitVectors(UP_AXIS, scratch.dir);
-        boneMesh.scale.set(1, len, 1);
+        const thick = rigMode === 'debug' ? 0.18 : 1;
+        boneMesh.scale.set(thick, len, thick);
         boneMesh.visible = true;
       } else {
         boneMesh.visible = false;
       }
     }
 
-    // Compute 3D sculpted palm orientation & dimensions from wrist (0) and MCP knuckles (5, 9, 13, 17)
+    // Palm orientation from wrist (0), index MCP (5) and pinky MCP (17)
     const wrist = currentJoints[LANDMARK.WRIST];
-    const indexMcp = currentJoints[LANDMARK.INDEX_MCP];
-    const middleMcp = currentJoints[LANDMARK.MIDDLE_MCP];
-    const ringMcp = currentJoints[LANDMARK.RING_MCP];
-    const pinkyMcp = currentJoints[LANDMARK.PINKY_MCP];
-
-    scratch.palmCenter
-      .copy(wrist)
-      .multiplyScalar(1.35)
-      .add(indexMcp)
-      .add(middleMcp)
-      .add(ringMcp)
-      .add(pinkyMcp)
-      .multiplyScalar(1 / 5.35);
-
-    // yAxis: wrist -> middle MCP
-    scratch.yAxis.subVectors(middleMcp, wrist);
-    const palmLength = Math.max(scratch.yAxis.length(), 0.15);
-    scratch.yAxis.normalize();
-
-    // Across knuckles vector oriented so (xAxis x yAxis) points out of the palmar surface (+Z when facing viewer)
-    // In mirror view (mirrorX=true): Right hand has index at -X, pinky at +X -> (pinky - index) x up = +Z
-    // Left hand has pinky at -X, index at +X -> (index - pinky) x up = +Z
-    const pinkyMinusIndexForPalmar = (side === 'Right') === mirrorX;
-    if (pinkyMinusIndexForPalmar) {
-      scratch.xAxis.subVectors(pinkyMcp, indexMcp);
-    } else {
-      scratch.xAxis.subVectors(indexMcp, pinkyMcp);
-    }
-    const knuckleWidth = Math.max(scratch.xAxis.length(), 0.14);
-    scratch.xAxis.normalize();
-
-    // zAxis: outward palmar normal
-    scratch.zAxis.crossVectors(scratch.xAxis, scratch.yAxis);
-    if (scratch.zAxis.lengthSq() < 1e-5) {
-      scratch.zAxis.set(0, 0, 1);
-    } else {
-      scratch.zAxis.normalize();
-    }
-    // Re-orthogonalize xAxis
-    scratch.xAxis.crossVectors(scratch.yAxis, scratch.zAxis).normalize();
-
+    const frame = palmFrame;
+    computePalmFrame(currentJoints, side, mirrorX, frame);
+    scratch.palmCenter.set(frame.origin.x, frame.origin.y, frame.origin.z);
+    scratch.xAxis.set(frame.xAxis.x, frame.xAxis.y, frame.xAxis.z);
+    scratch.yAxis.set(frame.yAxis.x, frame.yAxis.y, frame.yAxis.z);
+    scratch.zAxis.set(frame.zAxis.x, frame.zAxis.y, frame.zAxis.z);
     scratch.basisMat.makeBasis(scratch.xAxis, scratch.yAxis, scratch.zAxis);
     scratch.quat.setFromRotationMatrix(scratch.basisMat);
 
+    const articulated = rigMode === 'articulated';
+
     if (palmGroupRef.current) {
+      palmGroupRef.current.visible = articulated;
       palmGroupRef.current.position.copy(scratch.palmCenter);
       palmGroupRef.current.quaternion.copy(scratch.quat);
-      palmGroupRef.current.scale.set(knuckleWidth * 0.94, palmLength * 0.78, palmLength * 0.24);
+      palmGroupRef.current.scale.set(frame.width * 0.94, frame.length * 0.78, frame.length * 0.24);
     }
 
     if (palmCoreRef.current) {
@@ -250,6 +225,7 @@ export function Hand3D({ side, controllersRef, mirrorX }: Hand3DProps) {
 
     // Wrist telemetry cuff perpendicular to yAxis
     if (wristRingRef.current) {
+      wristRingRef.current.visible = articulated;
       wristRingRef.current.position.copy(wrist);
       wristRingRef.current.quaternion.setFromUnitVectors(FORWARD_AXIS, scratch.yAxis);
     }
@@ -271,7 +247,10 @@ export function Hand3D({ side, controllersRef, mirrorX }: Hand3DProps) {
     const pinch = isTracked ? controller.pinchStrength : 0;
     const grab = isTracked ? controller.grabStrength : 0;
     materials.joint.emissiveIntensity = isTracked ? 0.45 + grab * 0.55 : 0.22;
-    materials.fingertip.emissiveIntensity = isTracked ? 0.6 + pinch * 1.4 : 0.28;
+    const avgCurl = isTracked
+      ? controller.fingers.reduce((s, f) => s + f.curl, 0) / controller.fingers.length
+      : 0;
+    materials.fingertip.emissiveIntensity = isTracked ? 0.6 + pinch * 1.4 + avgCurl * 0.6 : 0.28;
 
     // Pinch energy indicator between thumb tip (4) and index tip (8)
     const thumbTip = currentJoints[LANDMARK.THUMB_TIP];

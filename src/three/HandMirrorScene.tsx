@@ -8,11 +8,12 @@ import {
 import { Canvas } from '@react-three/fiber';
 import { useEffect, useRef, type ComponentRef } from 'react';
 import type { DualHandControllers } from '../types/handTracking';
-import { Hand3D } from './Hand3D';
+import { Hand3D, type RigMode } from './Hand3D';
 
 export interface HandMirrorSceneProps {
   controllersRef: React.RefObject<DualHandControllers>;
   mirrorX: boolean;
+  rigMode: RigMode;
   resetViewSignal: number;
 }
 
@@ -48,13 +49,14 @@ function CameraController({ resetViewSignal }: { resetViewSignal: number }) {
 export function HandMirrorScene({
   controllersRef,
   mirrorX,
+  rigMode,
   resetViewSignal,
 }: HandMirrorSceneProps) {
   return (
     <div className="canvas-stage" aria-label="3D Dual-Hand Tracking Viewport" role="img">
       <Canvas
         shadows
-        dpr={[1, 2]}
+        dpr={[1, 1.5]}
         camera={{ position: [0, 0.15, 4.35], fov: 44, near: 0.1, far: 40 }}
         gl={{ antialias: true, powerPreference: 'high-performance' }}
       >
@@ -102,8 +104,8 @@ export function HandMirrorScene({
         </Environment>
 
         {/* Left & Right Independent 3D Hand Controllers */}
-        <Hand3D side="Left" controllersRef={controllersRef} mirrorX={mirrorX} />
-        <Hand3D side="Right" controllersRef={controllersRef} mirrorX={mirrorX} />
+        <Hand3D side="Left" controllersRef={controllersRef} mirrorX={mirrorX} rigMode={rigMode} />
+        <Hand3D side="Right" controllersRef={controllersRef} mirrorX={mirrorX} rigMode={rigMode} />
 
         {/* Spatial Reference Floor & Contact Shadows */}
         <Grid

@@ -28,6 +28,7 @@ export function App() {
   const [showPreview, setShowPreview] = useState<boolean>(true);
   const [mirrorX, setMirrorX] = useState<boolean>(true);
   const [swapHandedness, setSwapHandedness] = useState<boolean>(false);
+  const [debugRig, setDebugRig] = useState<boolean>(false);
   const [resetViewSignal, setResetViewSignal] = useState<number>(0);
 
   const { controllersRef, videoRef, hud, startCamera, toggleCamera } = useHandTracker({
@@ -93,6 +94,7 @@ export function App() {
             checked={mirrorX}
             onChange={setMirrorX}
           />
+          <SwitchControl label="Debug Rig" checked={debugRig} onChange={setDebugRig} />
           <SwitchControl
             label="Swap L/R"
             checked={swapHandedness}
@@ -131,6 +133,7 @@ export function App() {
         <HandMirrorScene
           controllersRef={controllersRef}
           mirrorX={mirrorX}
+          rigMode={debugRig ? 'debug' : 'articulated'}
           resetViewSignal={resetViewSignal}
         />
 

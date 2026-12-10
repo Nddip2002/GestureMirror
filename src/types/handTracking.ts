@@ -28,7 +28,54 @@ export interface TrackingError {
   message: string;
 }
 
+export type FingerName = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky';
+export const FINGER_NAMES: readonly FingerName[] = ['thumb', 'index', 'middle', 'ring', 'pinky'];
+
+/** Landmark chains per finger (base joint -> tip) */
+export const FINGER_CHAINS: Record<FingerName, readonly [number, number, number, number]> = {
+  thumb: [1, 2, 3, 4],
+  index: [5, 6, 7, 8],
+  middle: [9, 10, 11, 12],
+  ring: [13, 14, 15, 16],
+  pinky: [17, 18, 19, 20],
+};
+
+/** Palm coordinate frame derived from wrist (0), index MCP (5), pinky MCP (17) */
+export interface PalmFrame {
+  origin: Point3D;
+  /** Across the knuckles */
+  xAxis: Point3D;
+  /** Wrist toward fingers */
+  yAxis: Point3D;
+  /** Palm normal, pointing out of the palm */
+  zAxis: Point3D;
+  length: number;
+  width: number;
+}
+
+export interface FingerCurl {
+  /** Bend angles (radians) at the base, middle and distal joints */
+  angles: [number, number, number];
+  /** Overall curl 0 (straight) .. 1 (fully curled) */
+  curl: number;
+}
+
+export function createPalmFrame(): PalmFrame {
+  return {
+    origin: { x: 0, y: 0, z: 0 },
+    xAxis: { x: 1, y: 0, z: 0 },
+    yAxis: { x: 0, y: 1, z: 0 },
+    zAxis: { x: 0, y: 0, z: 1 },
+    length: 0.5,
+    width: 0.4,
+  };
+}
+
 export interface HandControllerData {
+  /** Palm orientation frame (from landmarks 0, 5, 17) in scene space */
+  palm: PalmFrame;
+  /** Per-finger joint bend angles and curl, ordered as FINGER_NAMES */
+  fingers: FingerCurl[];
   side: HandSide;
   /** Whether this hand is actively detected in the live video stream */
   isTracked: boolean;
